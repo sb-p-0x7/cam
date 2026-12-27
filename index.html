@@ -88,7 +88,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0}
 </div>
 <script>
 'use strict';
-const $=s=>document.querySelector(s), Q=new URLSearchParams(location.search), DEBUG=Q.has('debug'), VER='v1';
+const $=s=>document.querySelector(s), Q=new URLSearchParams(location.search), DEBUG=Q.has('debug'), VER='v2';
 /* ---------- settings ---------- */
 const SU=['S','H','D','C'], SG={S:'♠\uFE0E',H:'♥\uFE0E',D:'♦\uFE0E',C:'♣\uFE0E'}, RK=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
 const cfg=Object.assign({suit:'H',rank:'Q',trig:'tap',secs:5,fade:0},(()=>{try{return JSON.parse(localStorage.cfg||'{}')}catch{return{}}})());
@@ -166,7 +166,8 @@ function toQuad(h){h=h.slice();while(h.length>4){let bi=-1,ba=1e9,bp;const n=h.l
   const s=Math.abs(cross(b,c,p));if(s<ba){ba=s;bi=i;bp=p}}
   if(bi<0)return null;const j=(bi+1)%n;h[bi]=bp;h.splice(j,1)}return h.length===4?h:null}
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-function ratio(q){return(dist(q[1],q[2])+dist(q[3],q[0]))/(dist(q[0],q[1])+dist(q[2],q[3]))}
+// true height/width of the card: undoes perspective, so a tilted card is not mistaken for a sideways one (.75 = typical phone focal length / long side)
+function ratio(q){const m=homog(q),F=.75*Math.max(AW,AH),l=(a,b,w)=>Math.hypot((a-w*AW/2)/F,(b-w*AH/2)/F,w);return l(m[1],m[4],m[7])/l(m[0],m[3],m[6])}
 function findQuad(h){const n=AW*AH,o=otsu(h,n);let c=0,p95=255;for(;p95>0&&c<n*.03;p95--)c+=h[p95];
  let best=null;const T=[o,(o+p95)/2,o*.8,p95*.82];
  for(const t0 of T){const t=t0|0;if(t<25)continue;for(let i=0;i<n;i++)lab[i]=wht[i]>t?1:0;
@@ -199,13 +200,16 @@ function homog(q){ // unit square -> quad
 function inv(m){const[a,b,c,d,e,f,g,h,i]=m,A=e*i-f*h,B=f*g-d*i,C=d*h-e*g,k=a*A+b*B+c*C;return[A,c*h-b*i,b*f-c*e,B,a*i-c*g,c*d-a*f,C,b*g-a*h,a*e-b*d].map(v=>v/k)}
 const ap=(m,x,y)=>{const w=m[6]*x+m[7]*y+m[8];return[(m[0]*x+m[1]*y+m[2])/w,(m[3]*x+m[4]*y+m[5])/w]};
 /* ---------- state ---------- */
-const st={q:null,H:null,Hi:null,lost:99,seen:0,first:0,armed:true,mix:1,occ:0,wh:[1,1,1],n:0,ms:0};
+const st={dir:0,q:null,H:null,Hi:null,lost:99,seen:0,first:0,armed:true,mix:1,occ:0,wh:[1,1,1],n:0,ms:0};
 const GW=8,GH=11;let ill=new Float32Array(GW*GH*3),illOK=false;
+function upright(q,k){const m=i=>q[i%4][1]+q[(i+1)%4][1];if(m(k+2)<m(k))k+=2;illOK=false;return q.map((_,i)=>q[(i+k)%4])}
 function track(src=vid){ax.drawImage(src,0,0,AW,AH);D=ax.getImageData(0,0,AW,AH).data;let q=findQuad(whiteness());
  if(q){q=refine(q);if(area(q)<0)q.reverse();
   if(st.q&&st.lost<12){let b=0,bd=1e9;for(let k=0;k<4;k++){let d=0;for(let i=0;i<4;i++)d+=dist(q[(i+k)%4],st.q[i]);if(d<bd){bd=d;b=k}}q=q.map((_,i)=>q[(i+b)%4]);
    if(st.lost===0){const mv=bd/4,al=Math.min(1,Math.max(.3,mv/1.6));q=q.map((p,i)=>[st.q[i][0]+(p[0]-st.q[i][0])*al,st.q[i][1]+(p[1]-st.q[i][1])*al])}}
-  else{let k=ratio(q)<1?1:0;const m=i=>q[i%4][1]+q[(i+1)%4][1];if(m(k+2)<m(k))k+=2;q=q.map((_,i)=>q[(i+k)%4]);illOK=false}
+  else{q=upright(q,ratio(q)<1?1:0);st.dir=0}
+  // keep checking the orientation: a card first seen half covered gets corrected, a card seen well for a while is not flipped by a hand
+  const r=ratio(q);if(r>1.27&&r<1.55)st.dir=Math.min(30,st.dir+1);else if(r>.645&&r<.787&&--st.dir<=-6){q=upright(q,1);st.dir=0}
   st.q=q;st.H=homog(q);st.Hi=inv(st.H);st.lost=0;st.seen++}
  else st.lost++;
  if(st.q&&st.lost<=3)light()}
@@ -244,7 +248,7 @@ function draw(){const vw=vid.videoWidth,vh=vid.videoHeight,A=.75;let w=1,h=1;if(
  const s=st.q&&st.lost<=3&&!setOpen,m=st.Hi;gl.viewport(0,0,cv.width,cv.height);gl.uniform4f(U.crop,(1-w)/2,(1-h)/2,w,h);gl.uniform2f(U.asz,AW,AH);gl.uniform1f(U.mir,facing==='user'?1:0);gl.uniform1f(U.mixv,s?st.mix:0);
  if(s){gl.uniformMatrix3fv(U.H,false,new Float32Array([m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]]));gl.uniform3f(U.wh,...st.wh)}gl.drawArrays(gl.TRIANGLES,0,3)}
 function frame(now){requestAnimationFrame(frame);if(vid.readyState<2||!vid.videoWidth||vid.currentTime===lastT)return;lastT=vid.currentTime;
- const vw=vid.videoWidth,vh=vid.videoHeight,k=480/Math.max(vw,vh),w=Math.round(vw*k),h=Math.round(vh*k);if(w!==AW||h!==AH)alloc(w,h);
+ const vw=vid.videoWidth,vh=vid.videoHeight,k=480/Math.max(vw,vh),w=Math.round(vw*k),h=Math.round(vh*k);if(w!==AW||h!==AH){alloc(w,h);st.q=null;st.lost=99}
  const cw=Math.round(cv.clientWidth*Math.min(3,devicePixelRatio)),ch=Math.round(cw*4/3);if(cv.width!==cw){cv.width=cw;cv.height=ch}
  const t=performance.now();up(0,vid);if(st.armed||st.mix>0||setOpen)track();logic(now,Math.min(100,now-last));last=now;draw();st.ms=st.ms*.9+(performance.now()-t)*.1;st.n++;
  if(DEBUG)$('#dbg').textContent=`${VER} ${vw}x${vh} ${st.ms.toFixed(1)}ms lost ${st.lost} occ ${(st.occ*100).toFixed(0)}% ${st.armed?'armed':'off'}`}
